@@ -1,0 +1,18 @@
+TransferFilmAnalyzer 0.2.2  |  Windows x64
+
+1. 将整个 ZIP 解压到本地目录。请保留 _internal 文件夹。
+2. 双击 TransferFilmAnalyzer.exe。无需另装 Python。
+3. 点击 Open synthetic demo 练习，或用 Open images 打开自己的显微原图。
+4. 在 Dark threshold 中调整亮度。绿色表示深色候选区域，不能单独确认 PTFE。
+5. 勾选 Exclude dark corners 排除暗角。红色区域不计入有效面积。
+6. 用 Texture geometry 标出沟槽或凹坑，用 Exclude 标出文字、边框、标尺。
+7. Export results 将数据写入你选定的位置。详见 README.md 和 docs/methods.md。
+8. Overlay 中用 Erase area 擦掉颜色，擦过的区域不计入覆盖率分子和分母。可用 Undo 恢复。
+
+Extract the entire ZIP, keep _internal beside the EXE, and double-click
+TransferFilmAnalyzer.exe. No Python installation or network access is needed.
+Try Open synthetic demo first. Measurements are for research use.
+The application is unsigned. Check the download source before running it.
+
+本软件包含 Qt、PySide6 与 Shiboken 动态库，采用 LGPLv3。
+See THIRD-PARTY.txt for library notices, license texts and source access.
