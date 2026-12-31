@@ -1,54 +1,89 @@
-# 计算口径与文件格式
+# Measurement methods and file formats
 
-## 输入与掩膜
+## Image input
 
-支持 OpenCV 可解码的单幅灰度或彩色显微图。请预先拆开多页 TIFF，本版只读取首帧。按存储像素顺序读取，不自动旋转。8 位直接使用，16 位无符号整数按全量程除以 257 并四舍五入到 8 位，灰度复制为 RGB。请留意用 16 位容器存储的低位深数据可能损失对比度。拒绝有半透明或全透明像素的图片。不做直方图均衡、照度校正或单图动态拉伸。
+Open individual grayscale or color TIFF, PNG, or JPEG files. The application reads the first frame of a multipage TIFF. Split a stack into individual files before analysis. Pixel order follows the stored image without automatic orientation correction.
 
-| ID | 含义 | 处理方式 |
-|---|---|---|
-| 0 | 未标注 | 仅存在于标注层，不参加训练 |
-| 1 | Bare CrN | RF 预测的裸露基底 |
-| 2 | PTFE transfer film | RF 预测的膜，或阈值模式下的深色候选膜 |
-| 3 | PTFE wear debris | RF 预测的磨屑 |
-| 4 | Surface texture | RF 预测的织构类别 |
-| 5 | Unknown / uncertain | 人工标为不确定，或 RF 最高概率低于门限 |
-| 6 | Exclude | 手动排除，优先级最高 |
-| 7 | No dark detection | 仅阈值模式，亮度大于等于阈值 |
+The working image is RGB8. Grayscale input is replicated across three channels. Unsigned 16-bit values are divided by 257 and rounded to the nearest 8-bit value. This can reduce contrast for data stored in a 16-bit container with a smaller effective range. Images with partially or fully transparent pixels are rejected. No per-image contrast stretching, histogram equalization, or illumination correction is applied.
 
-标注文件中的 layers 为 uint8，形状为 (3, H, W)。第一层为语义编号 0–5，第二层为无效区 0/1，第三层为织构几何 0/1。几何可与任意语义重叠。标注视图中同位置的语义颜色优先于几何颜色，无效区优先于两者。重载按解码后 RGB8 的形状和像素 SHA-256 校验，不校验原始文件元数据。
+## Coverage and denominators
 
-## 两种决策规则
+Each row reports the number of selected pixels within a specific domain. The percentage is `100 × pixels / denominator_px`.
 
-- **Dark threshold** 用 OpenCV COLOR_RGB2GRAY 得到 8 位灰度，约等于 0.299 R + 0.587 G + 0.114 B 取整。取色读取原始分辨率的单个像素。严格执行 gray < cutoff，同一亮度不入选。不比较色相。直方图纵轴是像素数的平方根，便于观察数量较少的灰度。第 5 类与排除掩膜优先于亮度决策。
-- **Random forest** 使用 RGB、HSV、OpenCV 8 位 Lab、灰度以及 σ = 1 和 3 px 的高斯平滑强度、Sobel 幅值、Laplacian、局部标准差。局部窗口为 6σ + 1。512 像素分块，各边最多扩展 10 像素计算邻域。80 棵树，balanced 类别权重，随机种子 42，每类最多随机抽取 50,000 个已标注像素。输入仅来自当前训练图有明确语义的 1–4 类，排除无效区域。未标注像素可被预测，不作为负样本。人工 1–4 类笔迹不强制覆写预测。低于概率门限或人工指定不确定的像素保留为 5。置信图显示原始最大类别概率，白色接近 1，未做概率校准。
-- 模型只能识别训练中出现的类别。遇到训练中没有的物相，仍可能高置信地误判。未训练类别的专属指标显示为破折号，CSV 中留空。可见沉积合计要求模型同时训练过 2、3 类。仅凭亮度无法可靠区分膜、磨屑、阴影或表面缺陷。
+| Domain | Pixels included |
+| --- | --- |
+| Image | All pixels in the input image |
+| Valid | Image pixels remaining after manual exclusions and the circular field restriction |
+| Texture | Valid pixels inside the manual geometry mask or classified as surface texture (class 4), counting overlaps once |
+| Bearing | Valid pixels outside Texture |
 
-## 分母
+For example, if 90 pixels are valid and 20 of them are texture, the bearing area is 70 pixels. If 14 of those 70 are film and 7 are uncertain, film coverage is 20% and the uncertain fraction is 10%. Both percentages use the same denominator.
 
-| Domain | 像素集合 |
-|---|---|
-| Image | 图像内所有像素 |
-| Valid | Image 去掉手工排除区与圆形视场外部的并集 |
-| Texture | Valid 内独立几何区域与预测类别 4 的并集，重叠只计一次 |
-| Bearing | Valid 去掉 Texture |
+- **Film candidate (dark)** counts pixels below the brightness cutoff after applying uncertainty and exclusions.
+- **PTFE transfer film**, **PTFE wear debris**, and **Bare CrN** count the respective random forest predictions.
+- **Visible deposit** combines predicted film and wear debris within Bearing. Both classes must have training samples.
+- **Texture footprint** measures Texture as a percentage of Valid.
+- **Debris in texture** counts class 3 within Texture. The independent geometry mask allows a groove pixel to carry a debris prediction.
+- **Excluded** measures all excluded pixels as a percentage of Image. Overlapping exclusions count once.
 
-每一行的百分比为 100 × pixels / denominator_px，先与该行对应集合求交。分母为零时百分比留空。Unknown 保留在其所属集合的分母中。有效区的逐类占比和承载区指标分开报告。Visible deposit 为承载区内 2、3 类之和。Debris in texture 只计 Texture 内的第 3 类。Texture footprint 表示标出的几何与预测织构的并集占 Valid 的比例。若未标几何且没有预测到类别 4，软件把整个 Valid 作为 Bearing。阈值法仅使用手工几何。请先标出需要排除的边框、标尺、文字以及织构。
+Uncertain pixels remain in the denominator of their domain. Empty denominators produce an empty percentage in the CSV and a dash in the table. Metrics requiring an untrained class have empty counts and percentages. Rows can overlap or use different denominators. Avoid summing the entire table.
 
-几何层不抹去沉积信息。Overlay 和 overlay.png 在手动几何及手动排除区域均显示原图底色。Segmentation 和 mask.png 保留几何区内的原始分类，手工排除区编号为 6。标注视图中第 4 类与几何层重合时优先显示青色。Copy 4 to geometry 只把当前第 4 类笔迹并入几何层，后续修改两个图层仍相互独立。各行使用不同分母，也存在合计行，不可把整张表直接相加。
+## Masks and annotations
 
-Overlay 下的 Erase area 将整个笔刷范围加入手工排除层。该区域不计入 Valid 或 Bearing。Annotations 下的 Eraser 只清除选中图层的笔迹。手工排除只改变当前预测的使用范围，重新训练才会更新已有分类器。导出时 training.npz 保存训练当时的掩膜，annotations.npz 保存当前掩膜。
+| ID | Label | Meaning |
+| --- | --- | --- |
+| 0 | Unlabeled | Annotation layer only. These pixels do not enter training. |
+| 1 | Bare CrN | Exposed substrate predicted by the forest |
+| 2 | PTFE transfer film | Film prediction or dark candidate, depending on the method |
+| 3 | PTFE wear debris | Debris predicted by the forest |
+| 4 | Surface texture | Texture predicted by the forest |
+| 5 | Unknown / uncertain | Manually marked uncertainty or a prediction below the confidence threshold |
+| 6 | Exclude | Manual exclusion or outside the selected field. Takes precedence over every other label. |
+| 7 | No dark detection | Brightness at or above the cutoff in threshold mode |
 
-## 圆形有效视场
+The saved `layers` array has type `uint8` and shape `(3, H, W)`. The first plane holds class labels 0–5. The next two are independent binary masks for manual exclusion and texture geometry. A SHA-256 fingerprint of the decoded RGB8 dimensions and pixel values ties each annotation file to its image. File metadata does not enter the fingerprint.
 
-勾选 Exclude dark corners 后，在原始像素坐标下取圆心 ((W−1)/2, (H−1)/2)，半径为 max(W,H) × Diameter / 200。像素中心到圆心的距离小于或等于半径时保留。直径支持 20–142%，允许圆形越过图像短边。视场外统一为 6，既不进入训练样本，也不参与有效区灰度直方图、有效区或承载区统计。总排除面积仍以原图为分母。图像内容及手工笔迹保持不变。更改视场不会根据候选膜的数量自动调整阈值。
+In **Annotations**, manual exclusions appear red. Geometry appears cyan on unlabeled pixels and class 4 strokes. Other class strokes remain visible over geometry. **Copy 4 to geometry** adds existing class 4 strokes to the geometry mask. The layers can then be edited independently. In threshold mode only the geometry mask identifies texture.
 
-版本 2 的标注文件单独记录 field_pct。0 表示关闭。旧版标注载入时恢复全图范围。视场与阈值均为分析参数，调整视场本身不会触发未保存笔迹提醒。跨图套用只复制相对直径和启用状态，不复制笔迹或几何层。
+In **Overlay**, **Erase area** marks every pixel under the brush as excluded. This immediately changes both Valid and Bearing. In **Annotations**, **Eraser** clears strokes from the selected layer. Changes to exclusions affect an existing model's training samples only after retraining.
 
-## 导出与复算
+The preview and `overlay.png` show the original RGB8 colors under manual exclusions and geometry. **Segmentation** and `mask.png` preserve classifications inside the geometry mask. Manual exclusions have ID 6.
 
-- areas.csv 使用 UTF-8 BOM，含文件名、合成标记、方法、阈值、计数及分母。建议在 Origin 中按 method、metric 和 domain 筛选。
-- mask.png 为上表编号，geometry.png 白色 255 表示手工几何，overlay.png 为原始 RGB8 与颜色图混合后的图像。阈值模式的 7 类不着色。
-- valid.png 为有效区掩膜，白色 255 为有效，黑色 0 为排除，尚未扣除织构。parameters.json 的 field_of_view 记录视场圆心、半径和圆外像素数。CSV 中 field_diameter_pct 为空表示全图视场。
-- parameters.json 保存版本、调色板、图像信息和决策参数。随机森林另存训练图信息、抽样计数、特征顺序与重要性、随机种子及模型参数。
-- annotations.npz 对应待测图，training.npz 对应 RF 训练时的标注。保留原始图像以便重新载入。阈值法重设 cutoff 即可复算。随机森林需先打开训练原图，载入 training.npz 后重新训练，再打开目标图载入其标注，设定相同置信度并预测。尽量使用同版本依赖。
-- 合成示例导出带 SYNTHETIC 前缀及元数据标记。示例仅用于操作练习与软件验证，不代表实验数据。
+## Circular field of view
+
+**Exclude dark corners** retains pixel centers within a circle centered at `((W − 1) / 2, (H − 1) / 2)`. Its radius in pixels is `max(W, H) × Diameter / 200`. The diameter ranges from 20% to 142% of the longer side. The circle can extend beyond the shorter side.
+
+Pixels outside the circle are excluded from training, the brightness histogram, and the Valid and Bearing domains. This restriction also excludes any deposits outside the circle. It leaves the original brightness values and brush strokes intact.
+
+Annotation format version 2 stores the relative diameter in `field_pct`, with zero for the full image. Version 1 files restore the full field. Changing the field alone does not trigger the unsaved-strokes warning. **Apply to all** copies the relative field setting to all open images and leaves their annotations intact.
+
+## Segmentation methods
+
+### Dark threshold
+
+OpenCV converts RGB8 to grayscale with `COLOR_RGB2GRAY`, approximately the rounded value of `0.299 R + 0.587 G + 0.114 B`. A candidate must satisfy `gray < cutoff`. **Pick from image** samples one source pixel. The histogram shows the square root of each valid pixel count to make sparse brightness levels easier to see. Manual uncertainty and exclusions override threshold decisions.
+
+### Random forest
+
+The classifier uses 18 features. Ten channels come from RGB, HSV, OpenCV 8-bit Lab, and grayscale intensity. At each Gaussian scale of 1 and 3 pixels, four further features describe smoothed intensity, Sobel magnitude, the Laplacian, and local standard deviation. The neighborhood width is 6σ + 1 pixels. Computation uses 512-pixel tiles with a 10-pixel margin where neighboring pixels are available.
+
+The forest uses 80 trees, balanced class weights, and random seed 42. Training uses up to 50,000 randomly selected valid labeled pixels per class from one image. Only classes 1–4 participate. The forest predicts the full image without forcing those predictions to match the training strokes.
+
+**Confidence** displays the maximum predicted class probability, with white near 1. These scores are uncalibrated. Probabilities below **Min. confidence** produce class 5. A model can assign a high score to a material absent from its training set. Check performance on independent images or specimens.
+
+## Export and reproduction
+
+| File | Contents |
+| --- | --- |
+| `areas.csv` | UTF-8 with BOM. Filter by method, metric, and domain when plotting in Origin. A blank field diameter means the entire frame was used before manual exclusions. |
+| `mask.png` | Single-channel, full-resolution class IDs. A standard viewer may display it as nearly black. |
+| `valid.png` | Valid pixels in white (255) and exclusions in black (0), before removing texture |
+| `geometry.png` | Manual texture geometry in white (255) |
+| `overlay.png` | RGB8 image with the chosen overlay opacity. Class 7 retains the original color. |
+| `parameters.json` | Image fingerprint, versions, palette, field settings, and segmentation parameters. Forest exports include the training source, sampling counts, seed, model settings, feature order, and feature importance. |
+| `annotations.npz` | Current image annotations and field setting |
+| `training.npz` | Annotation snapshot from model training, included for forest predictions |
+
+Keep the original images and dependency versions. For threshold analysis, reload the annotations and set the recorded cutoff. For forest analysis, open the training image, load `training.npz`, and retrain. Then open the target image, load its annotations, set the recorded confidence threshold, and predict.
+
+Synthetic exports use a `SYNTHETIC` directory prefix and carry a synthetic flag. They serve only as examples and software checks.

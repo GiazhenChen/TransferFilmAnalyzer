@@ -11,6 +11,18 @@ from transferfilm.export import export
 from transferfilm.model import blocks, features, predict, train
 
 
+def test_release_text_has_no_cjk_glyphs():
+    """Keep the English distribution consistent, including bundled documentation."""
+    import re
+    from tools.build_windows import FILES, ROOT
+
+    cjk = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+    for name in FILES:
+        if name.endswith(".png"):
+            continue
+        assert not cjk.search((ROOT / name).read_text("utf-8")), name
+
+
 def test_vignette_does_not_count_as_deposit_or_bearing(tmp_path):
     # 5 x 5 grid, radius 2. Exactly 13 pixel centers inside or on the circle.
     gray = np.array([[0, 0, 210, 0, 0],
@@ -120,7 +132,7 @@ def test_confidence():
 
 @pytest.mark.parametrize("ext", [".png", ".tiff", ".jpg"])
 def test_import(tmp_path, ext):
-    path = tmp_path / ("测试" + ext)
+    path = tmp_path / ("sample 25 µm" + ext)
     img = np.full((8, 10, 3), [66, 12, 210], np.uint8)
     cv2.imencode(ext, img[..., ::-1])[1].tofile(path)
     original = path.read_bytes()

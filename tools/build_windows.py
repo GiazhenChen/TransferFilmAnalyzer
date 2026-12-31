@@ -69,7 +69,7 @@ def verify(source, binary, work):
     with ZipFile(source) as z:
         if z.testzip() or set(z.namelist()) != {f"{SOURCE}/{p}" for p in FILES}:
             raise RuntimeError("Source archive verification failed")
-    extracted = work / "解压测试 portable"
+    extracted = work / "portable test – 25 µm"
     with ZipFile(binary) as z:
         z.extractall(extracted)
     # Exercise the installed files without access to a Python installation via PATH.
